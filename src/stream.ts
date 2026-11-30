@@ -72,6 +72,97 @@ export async function* parseSseStream(
     signal.addEventListener('abort', onAbort, { once: true });
   }
 
+  const processLine = (line: string): StreamEvent | undefined => {
+    if (rawLines) {
+      return line.trim().length > 0 ? { data: line } : undefined;
+    }
+
+    // Blank line indicates the end of an SSE message block -> dispatch
+    if (line.trim() === '') {
+      if (currentData.length > 0 || currentEvent !== undefined || currentId !== undefined) {
+        const eventPayload: StreamEvent = {
+          data: currentData.join('\n'),
+        };
+        if (currentEvent !== undefined) {
+          eventPayload.event = currentEvent;
+        }
+        if (currentId !== undefined) {
+          eventPayload.id = currentId;
+        }
+        if (currentRetry !== undefined) {
+          eventPayload.retry = currentRetry;
+        }
+
+        // Reset state for next event
+        currentEvent = undefined;
+        currentData = [];
+        currentId = undefined;
+        currentRetry = undefined;
+
+        return eventPayload;
+      }
+      return undefined;
+    }
+
+    // Lines starting with colon are comments; ignore per SSE spec
+    if (line.startsWith(':')) {
+      return undefined;
+    }
+
+    // Parse field and value
+    const [field, valueStr] = parseFieldLine(line);
+
+    switch (field) {
+      case 'event':
+        currentEvent = valueStr;
+        break;
+      case 'data':
+        currentData.push(valueStr);
+        break;
+      case 'id':
+        currentId = valueStr;
+        break;
+      case 'retry': {
+        const parsed = parseInt(valueStr, 10);
+        if (!Number.isNaN(parsed)) {
+          currentRetry = parsed;
+        }
+        break;
+      }
+    }
+
+    return undefined;
+  };
+
+  function* drainLines(isEof: boolean): Generator<StreamEvent, void, unknown> {
+    let start = 0;
+    let i = 0;
+    while (i < buffer.length) {
+      const ch = buffer.charCodeAt(i);
+      if (ch === 13 /* '\r' */) {
+        // If '\r' is the final character of a non-EOF chunk, wait for the next chunk
+        // so a split '\r\n' is not misread as a standalone '\r' followed by a blank '\n' line.
+        if (!isEof && i + 1 >= buffer.length) {
+          break;
+        }
+        const line = buffer.slice(start, i);
+        i += i + 1 < buffer.length && buffer.charCodeAt(i + 1) === 10 /* '\n' */ ? 2 : 1;
+        start = i;
+        const ev = processLine(line);
+        if (ev) yield ev;
+      } else if (ch === 10 /* '\n' */) {
+        const line = buffer.slice(start, i);
+        i += 1;
+        start = i;
+        const ev = processLine(line);
+        if (ev) yield ev;
+      } else {
+        i += 1;
+      }
+    }
+    buffer = start < buffer.length ? buffer.slice(start) : '';
+  }
+
   try {
     while (true) {
       if (signal?.aborted) break;
@@ -81,77 +172,14 @@ export async function* parseSseStream(
       }
 
       buffer += decoder.decode(value, { stream: true });
-
-      // Split lines by \r\n, \r, or \n
-      const lines = buffer.split(/\r\n|\r|\n/);
-      // The last element is the unfinished trailing fragment
-      buffer = lines.pop() ?? '';
-
-      for (const line of lines) {
-        if (rawLines) {
-          if (line.trim().length > 0) {
-            yield { data: line };
-          }
-          continue;
-        }
-
-        // Blank line indicates the end of an SSE message block -> dispatch
-        if (line.trim() === '') {
-          if (currentData.length > 0 || currentEvent !== undefined || currentId !== undefined) {
-            const eventPayload: StreamEvent = {
-              data: currentData.join('\n'),
-            };
-            if (currentEvent !== undefined) {
-              eventPayload.event = currentEvent;
-            }
-            if (currentId !== undefined) {
-              eventPayload.id = currentId;
-            }
-            if (currentRetry !== undefined) {
-              eventPayload.retry = currentRetry;
-            }
-
-            yield eventPayload;
-
-            // Reset state for next event
-            currentEvent = undefined;
-            currentData = [];
-            currentId = undefined;
-            currentRetry = undefined;
-          }
-          continue;
-        }
-
-        // Lines starting with colon are comments; ignore per SSE spec
-        if (line.startsWith(':')) {
-          continue;
-        }
-
-        // Parse field and value
-        const [field, valueStr] = parseFieldLine(line);
-
-        switch (field) {
-          case 'event':
-            currentEvent = valueStr;
-            break;
-          case 'data':
-            currentData.push(valueStr);
-            break;
-          case 'id':
-            currentId = valueStr;
-            break;
-          case 'retry': {
-            const parsed = parseInt(valueStr, 10);
-            if (!Number.isNaN(parsed)) {
-              currentRetry = parsed;
-            }
-            break;
-          }
-        }
-      }
+      yield* drainLines(false);
     }
 
-    // Flush any remaining buffered message if there's no trailing blank line
+    // Flush any remaining multi-byte decoder state and trailing '\r'-terminated lines at EOF
+    buffer += decoder.decode();
+    yield* drainLines(true);
+
+    // Flush any remaining buffered message if there's no trailing newline
     if (buffer.trim().length > 0) {
       const line = buffer;
       if (rawLines) {

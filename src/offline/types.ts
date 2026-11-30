@@ -21,6 +21,7 @@ export interface QueuedRequest {
   params?: QueryParams;
   pathParams?: PathParams;
   body?: string;
+  bodyType?: 'json' | 'string';
   enqueuedAt: number;
   attemptCount: number;
   maxAttempts: number;

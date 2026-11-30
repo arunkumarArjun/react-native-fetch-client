@@ -98,7 +98,7 @@ await api.upload('/media/chunk', slice, { fileName: 'chunk.bin' });
 
 ## 3. Upload Progress Tracking (`onUploadProgress`)
 
-Track upload progress with loaded bytes, total bytes, and computed percentage using WHATWG byte streams:
+Track upload start (`0%`) and completion (`100%`) lifecycle events with computed payload size. *(Note: standard WHATWG `fetch()` in React Native and browsers does not expose granular upload byte streams, so intermediate byte-by-byte ticks are not emitted.)*
 
 ```typescript
 import { type ProgressEvent } from 'react-native-fetch-client';

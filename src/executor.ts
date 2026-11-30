@@ -31,16 +31,22 @@ import type {
 
 /**
  * HTTP headers considered sensitive. Redacted in resolved config stored on responses and errors.
- * Defined at module level to avoid a new array allocation on every request.
+ * Defined as a Set at module level for O(1) lookup without per-request allocations.
  */
-const SENSITIVE_HEADERS = [
+const SENSITIVE_HEADERS: ReadonlySet<string> = new Set([
   'authorization',
   'cookie',
   'set-cookie',
   'proxy-authorization',
   'x-api-key',
   'x-auth-token',
-];
+]);
+
+let sharedEncoder: TextEncoder | undefined;
+function getByteLengthUtf8(str: string): number {
+  sharedEncoder ??= new TextEncoder();
+  return sharedEncoder.encode(str).length;
+}
 
 async function dispatchFetch<T>(
   url: string,
@@ -192,6 +198,8 @@ export async function executeRequest<T = unknown>(
   // 0. Auto-cancel previous in-flight request in the same cancellation group
   let groupController: AbortController | undefined;
   let groupKey: string | undefined;
+  let callerSignalRef: AbortSignal | undefined;
+  let onGroupCallerAbort: (() => void) | undefined;
   if (
     config.cancelPrevious &&
     !config._isFromConcurrency &&
@@ -216,13 +224,11 @@ export async function executeRequest<T = unknown>(
       if (config.signal.aborted) {
         groupController.abort(config.signal.reason);
       } else {
-        config.signal.addEventListener(
-          'abort',
-          () => groupController?.abort(config.signal?.reason),
-          {
-            once: true,
-          },
-        );
+        callerSignalRef = config.signal;
+        onGroupCallerAbort = () => groupController?.abort(callerSignalRef?.reason);
+        callerSignalRef.addEventListener('abort', onGroupCallerAbort, {
+          once: true,
+        });
       }
     }
 
@@ -233,6 +239,9 @@ export async function executeRequest<T = unknown>(
   }
 
   const cleanupGroup = (): void => {
+    if (callerSignalRef && onGroupCallerAbort) {
+      callerSignalRef.removeEventListener('abort', onGroupCallerAbort);
+    }
     if (groupKey && groupController && activeGroups.get(groupKey) === groupController) {
       activeGroups.delete(groupKey);
     }
@@ -283,7 +292,10 @@ async function executeRequestInternal<T = unknown>(
   const urlStr = config.url ?? '';
   const method = config.method ?? 'GET';
   const baseURL = config.baseURL ?? config.baseUrl ?? clientConfig.baseURL ?? clientConfig.baseUrl;
-  const params = { ...clientConfig.params, ...config.params };
+  const params =
+    clientConfig.params && config.params
+      ? { ...clientConfig.params, ...config.params }
+      : (config.params ?? clientConfig.params);
   const pathParams = config.pathParams;
 
   // 2. Build URL with path params interpolation
@@ -519,7 +531,7 @@ async function executeRequestInternal<T = unknown>(
     resolvedConfig.signal = config.signal;
   }
 
-  if (Object.keys(params).length > 0) {
+  if (params && Object.keys(params).length > 0) {
     resolvedConfig.params = params;
   }
   if (pathParams && Object.keys(pathParams).length > 0) {
@@ -534,7 +546,7 @@ async function executeRequestInternal<T = unknown>(
     resolvedConfig.headers[authHeaderKey] = '[REDACTED]';
   }
   for (const key of Object.keys(resolvedConfig.headers)) {
-    if (SENSITIVE_HEADERS.includes(key.toLowerCase())) {
+    if (SENSITIVE_HEADERS.has(key.toLowerCase())) {
       resolvedConfig.headers[key] = '[REDACTED]';
     }
   }
@@ -579,7 +591,7 @@ async function executeRequestInternal<T = unknown>(
   let uploadSize = 0;
   if (onUploadProgress && body !== null && body !== undefined) {
     if (typeof body === 'string') {
-      uploadSize = new TextEncoder().encode(body).length;
+      uploadSize = getByteLengthUtf8(body);
     } else if (typeof Blob !== 'undefined' && body instanceof Blob) {
       uploadSize = body.size;
     } else if (typeof ArrayBuffer !== 'undefined' && body instanceof ArrayBuffer) {
@@ -766,8 +778,11 @@ async function executeRequestInternal<T = unknown>(
           cleanup();
           try {
             await authManager.waitForRefresh(totalController.signal);
+            const remainingTimeout =
+              timeout > 0 ? Math.max(1, timeout - (Date.now() - startTime)) : timeout;
             const retriedConfig: InternalRequestConfig = {
               ...config,
+              timeout: remainingTimeout,
               _isRefreshed: true,
             };
             return await executeRequest<T>(

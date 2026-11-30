@@ -34,6 +34,8 @@ export interface CacheEntry<T = unknown> {
   expiresAt: number;
   etag?: string;
   lastModified?: string;
+  /** Pre-extracted URL pathname for fast exact-path invalidation without per-key URL parsing. */
+  pathname?: string;
 }
 
 /** Serialized cache entry format sanitized for persistent storage. */
@@ -65,6 +67,14 @@ export function cloneData<T>(data: T): T {
     } catch {
       // Fallback for non-cloneable objects
     }
+  }
+  // Avoid JSON.stringify corrupting binary types (ArrayBuffer, TypedArray, Blob) into '{}' on Hermes
+  if (
+    data instanceof ArrayBuffer ||
+    ArrayBuffer.isView(data) ||
+    (typeof Blob !== 'undefined' && data instanceof Blob)
+  ) {
+    return data;
   }
   try {
     return JSON.parse(JSON.stringify(data)) as T;
@@ -180,6 +190,8 @@ export class CacheManager implements ResponseCache {
   public readonly defaultStrategy: 'cache-first' | 'stale-while-revalidate';
   public readonly clone: boolean;
   private hydrationPromise: Promise<void> | null = null;
+  private isPersisting = false;
+  private persistPending = false;
 
   constructor(config?: CacheConfig) {
     this.defaultTtl = config?.defaultTtl ?? config?.ttl ?? DEFAULT_TTL_MS;
@@ -259,6 +271,12 @@ export class CacheManager implements ResponseCache {
    */
   public async persist(): Promise<void> {
     if (!this.storage) return;
+    // Coalesce overlapping async persistence writes while keeping the first write immediate
+    if (this.isPersisting) {
+      this.persistPending = true;
+      return;
+    }
+    this.isPersisting = true;
     try {
       const now = Date.now();
       const entries: Array<[string, SerializedCacheEntry]> = [];
@@ -289,6 +307,12 @@ export class CacheManager implements ResponseCache {
       await this.storage.setItem(this.storageKey, JSON.stringify(entries));
     } catch {
       // Ignore persistence errors
+    } finally {
+      this.isPersisting = false;
+      if (this.persistPending) {
+        this.persistPending = false;
+        void this.persist();
+      }
     }
   }
 
@@ -419,6 +443,13 @@ export class CacheManager implements ResponseCache {
     if (lastModified !== undefined) {
       entry.lastModified = lastModified;
     }
+    if (response.config?.url) {
+      try {
+        entry.pathname = new URL(response.config.url, 'http://localhost').pathname;
+      } catch {
+        // Fallback handled in deleteExactPath
+      }
+    }
 
     // If key exists, delete it first to update LRU order
     if (this.store.has(key)) {
@@ -495,17 +526,19 @@ export class CacheManager implements ResponseCache {
         ? new URL(pathname).pathname
         : pathname;
 
-    for (const key of this.store.keys()) {
-      // Key format: `${METHOD}:${pathnameOrFullUrl}${search}${authPart}`
-      const colonIdx = key.indexOf(':');
-      if (colonIdx === -1) continue;
-      const keyUrlPart = key.slice(colonIdx + 1);
-      const cleanUrlPart = keyUrlPart.split('|')[0] ?? '';
-      let keyPath: string;
-      try {
-        keyPath = new URL(cleanUrlPart, 'http://localhost').pathname;
-      } catch {
-        keyPath = cleanUrlPart.split('?')[0] ?? '';
+    for (const [key, entry] of this.store.entries()) {
+      let keyPath = entry.pathname;
+      if (keyPath === undefined) {
+        // Key format: `${METHOD}:${pathnameOrFullUrl}${search}${authPart}`
+        const colonIdx = key.indexOf(':');
+        if (colonIdx === -1) continue;
+        const keyUrlPart = key.slice(colonIdx + 1);
+        const cleanUrlPart = keyUrlPart.split('|')[0] ?? '';
+        try {
+          keyPath = new URL(cleanUrlPart, 'http://localhost').pathname;
+        } catch {
+          keyPath = cleanUrlPart.split('?')[0] ?? '';
+        }
       }
 
       if (keyPath === targetPath) {

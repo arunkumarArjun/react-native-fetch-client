@@ -1,6 +1,12 @@
 import { ParseError } from './errors.js';
 import type { ResponseType, ResolvedRequestConfig, ProgressEvent } from './types.js';
 
+let sharedDecoder: TextDecoder | undefined;
+function decodeUtf8(bytes: Uint8Array): string {
+  sharedDecoder ??= new TextDecoder();
+  return sharedDecoder.decode(bytes);
+}
+
 async function readBodyWithProgress(
   response: Response,
   onProgress?: (event: ProgressEvent) => void,
@@ -82,7 +88,7 @@ export async function parseResponse(
   if (responseType === 'json') {
     let text: string;
     if (bodyBytes) {
-      text = new TextDecoder().decode(bodyBytes);
+      text = decodeUtf8(bodyBytes);
     } else {
       text = await response.text();
     }
@@ -100,7 +106,7 @@ export async function parseResponse(
   }
 
   if (responseType === 'text') {
-    if (bodyBytes) return new TextDecoder().decode(bodyBytes);
+    if (bodyBytes) return decodeUtf8(bodyBytes);
     return response.text();
   }
 
@@ -117,6 +123,6 @@ export async function parseResponse(
     return response.arrayBuffer();
   }
 
-  if (bodyBytes) return new TextDecoder().decode(bodyBytes);
+  if (bodyBytes) return decodeUtf8(bodyBytes);
   return response.text();
 }

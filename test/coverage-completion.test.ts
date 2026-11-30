@@ -198,6 +198,7 @@ describe('Coverage Completion: Mock Adapter Full Coverage', () => {
 
 describe('Coverage Completion: AuthManager Edge Cases', () => {
   it('falls back to existing token when isExpired() throws', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const auth = new AuthManager({
       getToken: () => Promise.resolve('fallback-token'),
       refreshToken: () => Promise.resolve('new-token'),
@@ -207,6 +208,8 @@ describe('Coverage Completion: AuthManager Edge Cases', () => {
     const headers: Record<string, string> = {};
     await auth.attachToken(headers, 'https://api.test/profile');
     expect(headers['authorization']).toBe('Bearer fallback-token');
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+    warnSpy.mockRestore();
   });
 
   it('respects requestAuth: false and requestAuth: { skip: true }', async () => {

@@ -275,11 +275,19 @@ export function createClient(config: ClientConfig = {}): HttpClient {
     const fieldName = options?.fieldName ?? 'file';
 
     if (typeof FormData !== 'undefined' && file instanceof FormData) {
-      formData = file;
       if (options?.extraFields) {
+        // Clone caller FormData to avoid mutating it across retries or repeated calls
+        formData = new FormData();
+        if (typeof file.forEach === 'function') {
+          file.forEach((value, key) => {
+            formData.append(key, value);
+          });
+        }
         for (const [k, v] of Object.entries(options.extraFields)) {
           formData.append(k, String(v));
         }
+      } else {
+        formData = file;
       }
     } else if (typeof FormData !== 'undefined') {
       formData = new FormData();

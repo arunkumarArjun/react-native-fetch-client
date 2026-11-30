@@ -16,6 +16,8 @@ interface InterceptorEntry<V> {
 export class DefaultInterceptorManager<V> implements InterceptorManager<V> {
   private handlers: Array<InterceptorEntry<V> | null> = [];
   private nextId = 0;
+  // Cached snapshot invalidated on mutations to avoid per-request array allocations
+  private cachedActive: Array<Interceptor<V>> | null = null;
 
   /**
    * Register a new interceptor.
@@ -33,6 +35,7 @@ export class DefaultInterceptorManager<V> implements InterceptorManager<V> {
       entry.interceptor.rejected = rejected;
     }
     this.handlers.push(entry);
+    this.cachedActive = null;
     return id;
   }
 
@@ -43,6 +46,7 @@ export class DefaultInterceptorManager<V> implements InterceptorManager<V> {
     const index = this.handlers.findIndex((h) => h !== null && h.id === id);
     if (index !== -1) {
       this.handlers[index] = null;
+      this.cachedActive = null;
     }
   }
 
@@ -51,18 +55,23 @@ export class DefaultInterceptorManager<V> implements InterceptorManager<V> {
    */
   public clear(): void {
     this.handlers = [];
+    this.cachedActive = null;
   }
 
   /**
    * Returns active interceptors in registration order.
    */
   public getInterceptors(): Array<Interceptor<V>> {
+    if (this.cachedActive !== null) {
+      return this.cachedActive;
+    }
     const active: Array<Interceptor<V>> = [];
     for (const h of this.handlers) {
       if (h !== null) {
         active.push(h.interceptor);
       }
     }
+    this.cachedActive = active;
     return active;
   }
 }

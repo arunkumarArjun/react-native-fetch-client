@@ -164,6 +164,11 @@ export async function* parseSseStream(
           currentEvent = valueStr;
         } else if (field === 'id') {
           currentId = valueStr;
+        } else if (field === 'retry') {
+          const parsed = parseInt(valueStr, 10);
+          if (!Number.isNaN(parsed)) {
+            currentRetry = parsed;
+          }
         }
       }
     }

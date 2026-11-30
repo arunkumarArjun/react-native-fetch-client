@@ -95,7 +95,8 @@ export function isDedupEligible(
   const allowedMethods: HttpMethod[] = (typeof requestDedup === 'object' && requestDedup.methods) ||
     clientDedup?.methods || ['GET', 'HEAD'];
 
-  return allowedMethods.includes(method as HttpMethod);
+  // Normalize method casing so lowercase callers (e.g. 'get') match uppercase allowlists
+  return allowedMethods.includes(method.toUpperCase() as HttpMethod);
 }
 
 /**

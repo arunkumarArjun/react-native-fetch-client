@@ -172,6 +172,7 @@ export function createOfflineQueue(config: OfflineQueueConfig): OfflineQueue {
     }
     if (serializedBody !== undefined) {
       queuedItem.body = serializedBody;
+      queuedItem.bodyType = typeof reqConfig.body === 'string' ? 'string' : 'json';
     }
 
     inMemoryQueue.push(queuedItem);
@@ -220,13 +221,24 @@ export function createOfflineQueue(config: OfflineQueueConfig): OfflineQueue {
         current.attemptCount++;
         processed++;
 
-        // Reconstruct request config
+        // Reconstruct request config preserving original JSON primitives vs raw string bodies
         let parsedBody: unknown = current.body;
-        if (current.body && (current.body.startsWith('{') || current.body.startsWith('['))) {
-          try {
-            parsedBody = JSON.parse(current.body);
-          } catch {
-            parsedBody = current.body;
+        if (current.body !== undefined) {
+          if (current.bodyType === 'json') {
+            try {
+              parsedBody = JSON.parse(current.body);
+            } catch {
+              parsedBody = current.body;
+            }
+          } else if (
+            current.bodyType === undefined &&
+            (current.body.startsWith('{') || current.body.startsWith('['))
+          ) {
+            try {
+              parsedBody = JSON.parse(current.body);
+            } catch {
+              parsedBody = current.body;
+            }
           }
         }
 
@@ -255,9 +267,13 @@ export function createOfflineQueue(config: OfflineQueueConfig): OfflineQueue {
           await persist();
           config.onReplaySuccess?.(current, response);
         } catch (err: unknown) {
-          // Check for permanent client error (4xx)
+          // Check for permanent client error (4xx); 408 Request Timeout & 429 Rate Limit are transient
           const is4xx =
-            isHttpError(err) && err.status >= 400 && err.status < 500 && err.status !== 429;
+            isHttpError(err) &&
+            err.status >= 400 &&
+            err.status < 500 &&
+            err.status !== 408 &&
+            err.status !== 429;
           const isExhausted = current.attemptCount >= current.maxAttempts;
 
           if (is4xx || isExhausted) {

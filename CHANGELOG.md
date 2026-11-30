@@ -5,6 +5,32 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.3] - 2026-11-30
+
+### Bug Fixes & Hardening
+
+- **SSE CRLF Chunk Boundary Parsing (`#46`)**: Replaced regex line splitting in `parseSseStream` (`src/stream.ts`) with an index-based scanner that preserves trailing `\r` across `ReadableStream` chunk boundaries, preventing split `\r\n` sequences from being misread as blank lines and prematurely dispatching events. Also flushes decoder state and `retry:` fields at EOF.
+- **Deduplication Method Casing**: Normalized `method.toUpperCase()` in `isDedupEligible` (`src/dedup.ts`) so lowercase methods match uppercase allowlists.
+- **Cancellation Group Listener Cleanup**: Removed `cancelPrevious` caller `AbortSignal` listeners in `cleanupGroup()` (`src/executor.ts`) to prevent listener retention on reused signals.
+- **401 Refresh Timeout Budget**: Preserved the remaining request `timeout` budget across 401 token refresh replays (`src/executor.ts`).
+- **Offline Queue Reliability**: Treated HTTP `408` (Request Timeout) as transient rather than a permanent poison-pill failure, and added `bodyType` metadata (`src/offline/queue.ts`, `src/offline/types.ts`) so JSON primitive bodies round-trip with their original types.
+- **Immutable Upload `FormData`**: Cloned caller `FormData` when `extraFields` is passed to `client.upload()` (`src/client.ts`).
+- **Supply Chain Hygiene**: Removed duplicate root `socket.yml` (retaining `.socket.yml`).
+
+### Performance & Memory Optimizations
+
+- **Coalesced Cache Persistence**: Coalesced overlapping async `CacheManager.persist()` writes (`src/cache.ts`) while keeping the initial write immediate.
+- **Hermes Binary Cache Safety**: Guarded `cloneData()` (`src/cache.ts`) against `JSON.parse(JSON.stringify(...))` corrupting `ArrayBuffer`, `TypedArray`, and `Blob` values when `structuredClone` is unavailable.
+- **Fast Exact-Path Cache Invalidation**: Pre-extracted `pathname` on `CacheEntry` during `set()` for `deleteExactPath()` (`src/cache.ts`).
+- **Cached Interceptor Snapshot**: Cached the active interceptor array in `DefaultInterceptorManager` (`src/interceptor.ts`) and invalidated it only on `use()`, `eject()`, and `clear()`.
+- **Hot-Path Allocation Reductions**: Converted `SENSITIVE_HEADERS` to a `ReadonlySet<string>`, lazily hoisted `TextEncoder`/`TextDecoder` (`src/executor.ts`, `src/parse.ts`), and skipped empty `params` object spreads.
+
+### Testing
+
+- Expanded automated suite to **36 test files / 324 tests** (`test/audit-hardening.test.ts` and `test/stream.test.ts`).
+
+---
+
 ## [1.0.2] - 2026-11-10 (Latest Updates)
 
 ### Performance & Memory Footprint Optimization

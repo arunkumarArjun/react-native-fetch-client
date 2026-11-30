@@ -576,7 +576,7 @@ Options passed to individual request calls (overrides client defaults):
 | `retry`              | `Partial<RetryPolicy> \| false`  | Inherited   | Per-request retry policy override.                                              |
 | `unwrap`             | `boolean`                        | Inherited   | Override response unwrapping for this request.                                  |
 | `onDownloadProgress` | `(event: ProgressEvent) => void` | `undefined` | Real-time download progress callback.                                           |
-| `onUploadProgress`   | `(event: ProgressEvent) => void` | `undefined` | Real-time upload progress callback.                                             |
+| `onUploadProgress`   | `(event: ProgressEvent) => void` | `undefined` | Upload progress callback (emits `0%` start and `100%` completion under Fetch).   |
 
 ---
 

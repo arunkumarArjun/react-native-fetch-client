@@ -21,6 +21,10 @@ import type {
 import { isAbsoluteUrl, isSameOrigin } from './url.js';
 import { ConfigError } from './errors.js';
 
+const LINK_URL_REGEX = /^<([^>]+)>/;
+const LINK_REL_REGEX = /rel=["']?([^"']+)["']?/i;
+const DEFAULT_ITEM_KEYS = ['items', 'data', 'results', 'records', 'rows', 'elements'] as const;
+
 /**
  * Parses an RFC 5988 / RFC 8288 `Link` header and extracts the URL for `rel="next"`.
  * Example header: `<https://api.example.com/items?page=2>; rel="next", <...>; rel="last"`
@@ -31,8 +35,8 @@ export function parseNextLinkHeader(header?: string): string | null {
   for (const part of parts) {
     const section = part.split(';');
     if (section.length >= 2) {
-      const urlMatch = section[0]?.trim().match(/^<([^>]+)>/);
-      const relMatch = section[1]?.trim().match(/rel=["']?([^"']+)["']?/i);
+      const urlMatch = section[0]?.trim().match(LINK_URL_REGEX);
+      const relMatch = section[1]?.trim().match(LINK_REL_REGEX);
       if (urlMatch && relMatch && relMatch[1]?.toLowerCase() === 'next') {
         return urlMatch[1] ?? null;
       }
@@ -51,15 +55,15 @@ function defaultExtractItems<T>(data: T): unknown[] {
   }
   if (data && typeof data === 'object') {
     const obj = data as Record<string, unknown>;
-    for (const key of ['items', 'data', 'results', 'records', 'rows', 'elements']) {
+    for (const key of DEFAULT_ITEM_KEYS) {
       if (Array.isArray(obj[key])) {
         return obj[key] as unknown[];
       }
     }
     // Fallback: search for first array property
-    for (const val of Object.values(obj)) {
-      if (Array.isArray(val)) {
-        return val;
+    for (const key in obj) {
+      if (Object.prototype.hasOwnProperty.call(obj, key) && Array.isArray(obj[key])) {
+        return obj[key] as unknown[];
       }
     }
   }

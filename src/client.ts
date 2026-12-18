@@ -60,6 +60,28 @@ const ZERO_RETRY_POLICY: ResolvedRetryPolicy = {
   respectRetryAfter: false,
 };
 
+async function runInterceptors<V>(
+  interceptors: ReadonlyArray<{
+    fulfilled: (val: V) => V | Promise<V>;
+    rejected?: (err: unknown) => unknown;
+  }>,
+  initial: V,
+): Promise<V> {
+  let current = initial;
+  for (const interceptor of interceptors) {
+    try {
+      current = await interceptor.fulfilled(current);
+    } catch (err: unknown) {
+      if (interceptor.rejected) {
+        current = (await interceptor.rejected(err)) as V;
+      } else {
+        throw err;
+      }
+    }
+  }
+  return current;
+}
+
 function mergeReq(
   method: HttpMethod,
   url: string,
@@ -128,22 +150,12 @@ export function createClient(config: ClientConfig = {}): HttpClient {
     let currentConfig: RequestConfig & { url: string; method: HttpMethod } = { ...reqConfig };
 
     // Request interceptors execute in registration order
-    for (const interceptor of requestInterceptors.getInterceptors()) {
-      try {
-        currentConfig = (await interceptor.fulfilled(currentConfig)) as RequestConfig & {
-          url: string;
-          method: HttpMethod;
-        };
-      } catch (err: unknown) {
-        if (interceptor.rejected) {
-          currentConfig = (await interceptor.rejected(err)) as RequestConfig & {
-            url: string;
-            method: HttpMethod;
-          };
-        } else {
-          throw err;
-        }
-      }
+    const reqInterceptors = requestInterceptors.getInterceptors();
+    if (reqInterceptors.length > 0) {
+      currentConfig = (await runInterceptors(reqInterceptors, currentConfig)) as RequestConfig & {
+        url: string;
+        method: HttpMethod;
+      };
     }
 
     let response: HttpResponse<T>;
@@ -158,13 +170,16 @@ export function createClient(config: ClientConfig = {}): HttpClient {
         cancelGroups,
       );
     } catch (err: unknown) {
+      const resInterceptorsOnErr = responseInterceptors.getInterceptors();
+      if (resInterceptorsOnErr.length === 0) {
+        throw err;
+      }
       let currentError: unknown = err;
       let recoveredResponse: HttpResponse<unknown> | undefined;
-      for (const interceptor of responseInterceptors.getInterceptors()) {
+      for (const interceptor of resInterceptorsOnErr) {
         if (interceptor.rejected) {
           try {
-            const recovered = await interceptor.rejected(currentError);
-            recoveredResponse = recovered as HttpResponse<unknown>;
+            recoveredResponse = (await interceptor.rejected(currentError)) as HttpResponse<unknown>;
             break;
           } catch (rejectedErr: unknown) {
             currentError = rejectedErr;
@@ -179,16 +194,9 @@ export function createClient(config: ClientConfig = {}): HttpClient {
     }
 
     let currentResponse: HttpResponse<unknown> = response;
-    for (const interceptor of responseInterceptors.getInterceptors()) {
-      try {
-        currentResponse = await interceptor.fulfilled(currentResponse);
-      } catch (err: unknown) {
-        if (interceptor.rejected) {
-          currentResponse = (await interceptor.rejected(err)) as HttpResponse<unknown>;
-        } else {
-          throw err;
-        }
-      }
+    const resInterceptors = responseInterceptors.getInterceptors();
+    if (resInterceptors.length > 0) {
+      currentResponse = await runInterceptors(resInterceptors, currentResponse);
     }
 
     const shouldUnwrap = currentConfig.unwrap ?? clientConfig.unwrap ?? false;
@@ -216,6 +224,9 @@ export function createClient(config: ClientConfig = {}): HttpClient {
     }
   };
 
+  const safeDel = <T = unknown>(url: string, reqConfig?: RequestConfig) =>
+    safeRequest<T>({ ...reqConfig, url, method: 'DELETE' });
+
   /**
    * Safe methods collection.
    */
@@ -228,16 +239,13 @@ export function createClient(config: ClientConfig = {}): HttpClient {
       safeRequest<T>(mergeReq('PUT', url, body, reqConfig)),
     patch: <T = unknown>(url: string, body?: RequestConfig['body'], reqConfig?: RequestConfig) =>
       safeRequest<T>(mergeReq('PATCH', url, body, reqConfig)),
-    delete: <T = unknown>(url: string, reqConfig?: RequestConfig) =>
-      safeRequest<T>({ ...reqConfig, url, method: 'DELETE' }),
-    del: <T = unknown>(url: string, reqConfig?: RequestConfig) =>
-      safeRequest<T>({ ...reqConfig, url, method: 'DELETE' }),
+    delete: safeDel,
+    del: safeDel,
     head: <T = unknown>(url: string, reqConfig?: RequestConfig) =>
       safeRequest<T>({ ...reqConfig, url, method: 'HEAD' }),
     options: <T = unknown>(url: string, reqConfig?: RequestConfig) =>
       safeRequest<T>({ ...reqConfig, url, method: 'OPTIONS' }),
-    request: <T = unknown>(reqConfig: RequestConfig & { url: string; method: HttpMethod }) =>
-      safeRequest<T>(reqConfig),
+    request: safeRequest,
   };
 
   /**

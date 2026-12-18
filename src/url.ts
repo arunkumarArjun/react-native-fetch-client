@@ -156,36 +156,49 @@ export function buildUrl(
   }
 
   // Step 3: Append query params
-  if (params && Object.keys(params).length > 0) {
-    const hashIndex = resolvedUrl.indexOf('#');
-    let urlWithoutHash = resolvedUrl;
-    let hash = '';
-    if (hashIndex !== -1) {
-      urlWithoutHash = resolvedUrl.slice(0, hashIndex);
-      hash = resolvedUrl.slice(hashIndex);
-    }
-
-    const [base, search] = urlWithoutHash.split('?');
-    const searchParams = new URLSearchParams(search || '');
-
-    // Add new query params
-    for (const [key, value] of Object.entries(params)) {
-      if (value !== null && value !== undefined) {
-        if (Array.isArray(value)) {
-          for (const item of value) {
-            if (item !== null && item !== undefined) {
-              searchParams.append(key, String(item));
-            }
-          }
-        } else {
-          searchParams.append(key, String(value));
-        }
+  if (params) {
+    let hasParams = false;
+    for (const key in params) {
+      if (Object.prototype.hasOwnProperty.call(params, key)) {
+        hasParams = true;
+        break;
       }
     }
+    if (hasParams) {
+      const hashIndex = resolvedUrl.indexOf('#');
+      let urlWithoutHash = resolvedUrl;
+      let hash = '';
+      if (hashIndex !== -1) {
+        urlWithoutHash = resolvedUrl.slice(0, hashIndex);
+        hash = resolvedUrl.slice(hashIndex);
+      }
 
-    const qs = searchParams.toString();
-    const withQuery = qs ? `${base}?${qs}` : base || '';
-    return hash ? `${withQuery}${hash}` : withQuery;
+      const qIndex = urlWithoutHash.indexOf('?');
+      const base = qIndex === -1 ? urlWithoutHash : urlWithoutHash.slice(0, qIndex);
+      const search = qIndex === -1 ? '' : urlWithoutHash.slice(qIndex + 1);
+      const searchParams = new URLSearchParams(search);
+
+      // Add new query params
+      for (const key in params) {
+        if (!Object.prototype.hasOwnProperty.call(params, key)) continue;
+        const value = params[key];
+        if (value !== null && value !== undefined) {
+          if (Array.isArray(value)) {
+            for (const item of value) {
+              if (item !== null && item !== undefined) {
+                searchParams.append(key, String(item));
+              }
+            }
+          } else {
+            searchParams.append(key, String(value));
+          }
+        }
+      }
+
+      const qs = searchParams.toString();
+      const withQuery = qs ? `${base}?${qs}` : base;
+      return hash ? `${withQuery}${hash}` : withQuery;
+    }
   }
 
   return resolvedUrl;

@@ -9,6 +9,7 @@ import type {
 } from './types.js';
 import { sortQueryString } from './url.js';
 import { hashAuthHeader } from './hash.js';
+import { DEFAULT_RETRY_POLICY } from './retry.js';
 
 const DUMMY_HYDRATE_CONFIG: ResolvedRequestConfig = {
   url: '',
@@ -16,16 +17,7 @@ const DUMMY_HYDRATE_CONFIG: ResolvedRequestConfig = {
   headers: {},
   timeout: 0,
   responseType: 'json',
-  retry: {
-    attempts: 0,
-    backoff: 'exponential',
-    delay: 1000,
-    maxDelay: 30000,
-    jitter: true,
-    retryOn: [429, 500, 502, 503, 504],
-    safeMethods: ['GET', 'HEAD', 'OPTIONS', 'PUT', 'DELETE'],
-    respectRetryAfter: true,
-  },
+  retry: DEFAULT_RETRY_POLICY,
 };
 
 /** Internal cache entry storing the cloned response and expiration timestamp. */
@@ -52,6 +44,34 @@ export interface SerializedCacheEntry {
 const DEFAULT_TTL_MS = 60_000;
 const DEFAULT_MAX_SIZE = 100;
 const SAFE_CACHE_METHODS: ReadonlySet<HttpMethod> = new Set(['GET', 'HEAD']);
+const DEFAULT_CACHE_METHODS: ReadonlyArray<HttpMethod> = ['GET', 'HEAD'];
+
+function extractPathname(url: string): string | undefined {
+  if (!url) return undefined;
+  if (url.charCodeAt(0) === 47 /* '/' */ && url.charCodeAt(1) !== 47) {
+    const qIdx = url.indexOf('?');
+    const hIdx = url.indexOf('#');
+    const end = qIdx === -1 ? hIdx : hIdx === -1 ? qIdx : Math.min(qIdx, hIdx);
+    const path = end === -1 ? url : url.slice(0, end);
+    if (!path.includes('/.')) return path;
+  } else {
+    const schemeIdx = url.indexOf('://');
+    if (schemeIdx !== -1) {
+      const slashIdx = url.indexOf('/', schemeIdx + 3);
+      if (slashIdx === -1) return '/';
+      const qIdx = url.indexOf('?', slashIdx);
+      const hIdx = url.indexOf('#', slashIdx);
+      const end = qIdx === -1 ? hIdx : hIdx === -1 ? qIdx : Math.min(qIdx, hIdx);
+      const path = end === -1 ? url.slice(slashIdx) : url.slice(slashIdx, end);
+      if (!path.includes('/.')) return path;
+    }
+  }
+  try {
+    return new URL(url, 'http://localhost').pathname;
+  } catch {
+    return undefined;
+  }
+}
 
 /**
  * Deep clones data to prevent consumer mutation of cached objects or
@@ -162,7 +182,7 @@ export function isCacheEligible(
   }
 
   // Check allowed methods configured in clientCache
-  const allowedMethods = clientCache?.methods ?? ['GET', 'HEAD'];
+  const allowedMethods = clientCache?.methods ?? DEFAULT_CACHE_METHODS;
   if (!allowedMethods.includes(normMethod)) {
     return false;
   }
@@ -283,11 +303,16 @@ export class CacheManager implements ResponseCache {
       for (const [key, entry] of this.store.entries()) {
         if (entry.expiresAt > now) {
           const sanitizedHeaders: Record<string, string> = {};
-          if (entry.response.headers) {
-            for (const [hKey, hVal] of Object.entries(entry.response.headers)) {
+          const rawHeaders = entry.response.headers;
+          if (rawHeaders) {
+            for (const hKey in rawHeaders) {
+              if (!Object.prototype.hasOwnProperty.call(rawHeaders, hKey)) continue;
               const lk = hKey.toLowerCase();
               if (lk !== 'set-cookie' && lk !== 'set-cookie2' && lk !== 'authorization') {
-                sanitizedHeaders[lk] = hVal;
+                const hVal = rawHeaders[hKey];
+                if (hVal !== undefined) {
+                  sanitizedHeaders[lk] = hVal;
+                }
               }
             }
           }
@@ -444,10 +469,9 @@ export class CacheManager implements ResponseCache {
       entry.lastModified = lastModified;
     }
     if (response.config?.url) {
-      try {
-        entry.pathname = new URL(response.config.url, 'http://localhost').pathname;
-      } catch {
-        // Fallback handled in deleteExactPath
+      const pathname = extractPathname(response.config.url);
+      if (pathname !== undefined) {
+        entry.pathname = pathname;
       }
     }
 

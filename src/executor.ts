@@ -42,6 +42,25 @@ const SENSITIVE_HEADERS: ReadonlySet<string> = new Set([
   'x-auth-token',
 ]);
 
+const MUTATION_METHODS: ReadonlySet<string> = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+
+function toAbortError(reason: unknown, config?: ResolvedRequestConfig, fallback?: unknown): Error {
+  if (reason instanceof TimeoutError || reason instanceof CancelError) return reason;
+  return new CancelError(
+    config ? { config, cause: reason ?? fallback } : { cause: reason ?? fallback },
+  );
+}
+
+function hasKeys<T extends Record<string, unknown>>(obj: T | undefined): obj is T {
+  if (!obj) return false;
+  for (const key in obj) {
+    if (Object.prototype.hasOwnProperty.call(obj, key)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 let sharedEncoder: TextEncoder | undefined;
 function getByteLengthUtf8(str: string): number {
   sharedEncoder ??= new TextEncoder();
@@ -59,7 +78,7 @@ async function dispatchFetch<T>(
   responseType: ResolvedRequestConfig['responseType'],
   resolvedConfig: ResolvedRequestConfig,
   fetchImpl: typeof globalThis.fetch,
-  signal: AbortSignal,
+  signal: AbortSignal | undefined,
   onDownloadProgress?: (event: ProgressEvent) => void,
 ): Promise<HttpResponse<T>> {
   const reqInit: RequestInit = {
@@ -78,7 +97,9 @@ async function dispatchFetch<T>(
   if (dispatcher !== undefined) {
     (reqInit as Record<string, unknown>).dispatcher = dispatcher;
   }
-  reqInit.signal = signal;
+  if (signal !== undefined) {
+    reqInit.signal = signal;
+  }
 
   let requestObj: Request;
   try {
@@ -90,40 +111,39 @@ async function dispatchFetch<T>(
     requestObj = new Request(fallbackUrl, reqInit);
   }
 
-  const getAbortError = (): Error => {
-    const reason: unknown = signal.reason;
-    if (reason instanceof Error) return reason;
-    return createAbortError();
-  };
-
   let abortListener: (() => void) | undefined;
-  const abortPromise = new Promise<never>((_, reject) => {
-    if (signal.aborted) {
-      reject(getAbortError());
-      return;
-    }
-    abortListener = () => {
-      reject(getAbortError());
-    };
-    signal.addEventListener('abort', abortListener, { once: true });
-  });
-
   let response: Response;
   try {
-    response = await Promise.race([fetchImpl(requestObj, reqInit), abortPromise]);
+    if (signal !== undefined) {
+      const getAbortError = (): Error => {
+        const reason: unknown = signal.reason;
+        if (reason instanceof Error) return reason;
+        return createAbortError();
+      };
+      const abortPromise = new Promise<never>((_, reject) => {
+        if (signal.aborted) {
+          reject(getAbortError());
+          return;
+        }
+        abortListener = () => {
+          reject(getAbortError());
+        };
+        signal.addEventListener('abort', abortListener, { once: true });
+      });
+      response = await Promise.race([fetchImpl(requestObj, reqInit), abortPromise]);
+    } else {
+      response = await fetchImpl(requestObj, reqInit);
+    }
   } catch (err: unknown) {
     if (err instanceof TimeoutError) throw err;
     if (err instanceof CancelError) throw err;
-    if ((err instanceof Error && err.name === 'AbortError') || signal.aborted) {
-      const reason: unknown = signal.reason;
-      if (reason instanceof TimeoutError) throw reason;
-      if (reason instanceof CancelError) throw reason;
-      throw new CancelError({ config: resolvedConfig, cause: reason ?? err });
+    if ((err instanceof Error && err.name === 'AbortError') || signal?.aborted) {
+      throw toAbortError(signal?.reason, resolvedConfig, err);
     }
     const msg = err instanceof Error ? err.message : 'Network request failed';
     throw new NetworkError(msg, { config: resolvedConfig, cause: err });
   } finally {
-    if (abortListener) {
+    if (abortListener && signal) {
       signal.removeEventListener('abort', abortListener);
     }
   }
@@ -303,7 +323,7 @@ async function executeRequestInternal<T = unknown>(
     urlStr,
     baseURL,
     params,
-    pathParams && Object.keys(pathParams).length > 0 ? pathParams : undefined,
+    hasKeys(pathParams) ? pathParams : undefined,
   );
   if (!resolvedUrl) {
     throw new ConfigError('URL is required');
@@ -531,10 +551,10 @@ async function executeRequestInternal<T = unknown>(
     resolvedConfig.signal = config.signal;
   }
 
-  if (params && Object.keys(params).length > 0) {
+  if (hasKeys(params)) {
     resolvedConfig.params = params;
   }
-  if (pathParams && Object.keys(pathParams).length > 0) {
+  if (hasKeys(pathParams)) {
     resolvedConfig.pathParams = pathParams;
   }
   if (credentials !== undefined) {
@@ -545,23 +565,27 @@ async function executeRequestInternal<T = unknown>(
   if (resolvedConfig.headers[authHeaderKey]) {
     resolvedConfig.headers[authHeaderKey] = '[REDACTED]';
   }
-  for (const key of Object.keys(resolvedConfig.headers)) {
-    if (SENSITIVE_HEADERS.has(key.toLowerCase())) {
+  for (const key in resolvedConfig.headers) {
+    if (
+      Object.prototype.hasOwnProperty.call(resolvedConfig.headers, key) &&
+      SENSITIVE_HEADERS.has(key.toLowerCase())
+    ) {
       resolvedConfig.headers[key] = '[REDACTED]';
     }
   }
 
   let totalTimerId: ReturnType<typeof setTimeout> | undefined;
   let onCallerAbort: (() => void) | undefined;
-  const totalController = new AbortController();
+  const totalController = timeout > 0 || config.signal ? new AbortController() : undefined;
+  const totalSignal = totalController?.signal;
 
-  if (timeout > 0) {
+  if (timeout > 0 && totalController) {
     totalTimerId = setTimeout(() => {
       totalController.abort(new TimeoutError(timeout, { config: resolvedConfig }));
     }, timeout);
   }
 
-  if (config.signal) {
+  if (config.signal && totalController) {
     if (config.signal.aborted) {
       const reason: unknown = config.signal.reason;
       if (reason instanceof CancelError) throw reason;
@@ -684,7 +708,7 @@ async function executeRequestInternal<T = unknown>(
           responseType,
           resolvedConfig,
           fetchImpl,
-          totalController.signal,
+          totalSignal,
           onDownloadProgress,
         );
         cleanup();
@@ -728,11 +752,7 @@ async function executeRequestInternal<T = unknown>(
           (typeof config.cache !== 'object' || config.cache.autoInvalidate !== false) &&
           clientConfig.cache?.autoInvalidateMutations !== false;
 
-        if (
-          cacheManager &&
-          shouldAutoInvalidate &&
-          ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method.toUpperCase())
-        ) {
+        if (cacheManager && shouldAutoInvalidate && MUTATION_METHODS.has(method.toUpperCase())) {
           const urlObj = new URL(resolvedUrl, 'http://localhost');
           const pathname = urlObj.pathname;
           if (pathname && pathname !== '/') {
@@ -777,7 +797,7 @@ async function executeRequestInternal<T = unknown>(
         ) {
           cleanup();
           try {
-            await authManager.waitForRefresh(totalController.signal);
+            await authManager.waitForRefresh(totalSignal);
             const remainingTimeout =
               timeout > 0 ? Math.max(1, timeout - (Date.now() - startTime)) : timeout;
             const retriedConfig: InternalRequestConfig = {
@@ -795,11 +815,8 @@ async function executeRequestInternal<T = unknown>(
               cancelGroups,
             );
           } catch (refreshErr: unknown) {
-            if (totalController.signal.aborted) {
-              const reason: unknown = totalController.signal.reason;
-              if (reason instanceof TimeoutError) throw reason;
-              if (reason instanceof CancelError) throw reason;
-              throw new CancelError({ config: resolvedConfig, cause: reason });
+            if (totalSignal?.aborted) {
+              throw toAbortError(totalSignal.reason, resolvedConfig);
             }
             throw new AuthRefreshError(refreshErr, { config: resolvedConfig });
           }
@@ -808,14 +825,11 @@ async function executeRequestInternal<T = unknown>(
         if (shouldRetry(err, attempt, resolvedConfig)) {
           const delayMs = calculateRetryDelay(attempt, resolvedConfig.retry, err);
           try {
-            await sleep(delayMs, totalController.signal);
+            await sleep(delayMs, totalSignal);
             continue;
           } catch (sleepErr: unknown) {
-            if (totalController.signal.aborted) {
-              const reason: unknown = totalController.signal.reason;
-              if (reason instanceof TimeoutError) throw reason;
-              if (reason instanceof CancelError) throw reason;
-              throw new CancelError({ config: resolvedConfig, cause: reason });
+            if (totalSignal?.aborted) {
+              throw toAbortError(totalSignal.reason, resolvedConfig);
             }
             throw sleepErr;
           }
@@ -840,11 +854,8 @@ async function executeRequestInternal<T = unknown>(
     }
     if (err instanceof FetchNativeError) throw err;
 
-    if ((err instanceof Error && err.name === 'AbortError') || totalController.signal.aborted) {
-      const reason: unknown = totalController.signal.reason;
-      if (reason instanceof TimeoutError) throw reason;
-      if (reason instanceof CancelError) throw reason;
-      throw new CancelError({ config: resolvedConfig, cause: reason ?? err });
+    if ((err instanceof Error && err.name === 'AbortError') || totalSignal?.aborted) {
+      throw toAbortError(totalSignal?.reason, resolvedConfig, err);
     }
 
     const msg = err instanceof Error ? err.message : 'Network request failed';

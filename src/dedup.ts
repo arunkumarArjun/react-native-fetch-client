@@ -16,6 +16,12 @@ interface InFlightEntry<T> {
   promise: Promise<HttpResponse<T>>;
 }
 
+const DEDUP_RELEVANT_HEADERS: ReadonlySet<string> = new Set([
+  'accept',
+  'content-type',
+  'accept-language',
+]);
+
 /**
  * Generates a stable, deterministic key representing an in-flight request identity.
  * Accounts for method, normalized URL, sorted relevant headers, credentials, body, and responseType.
@@ -32,7 +38,6 @@ export function generateDedupKey(
 
   const normalizedUrl = sortQueryString(url);
 
-  const relevantKeys = ['accept', 'content-type', 'authorization', 'accept-language'];
   const headerPairs: string[] = [];
   for (const k of Object.keys(headers).sort()) {
     const lk = k.toLowerCase();
@@ -41,7 +46,7 @@ export function generateDedupKey(
 
     if (lk === 'authorization') {
       headerPairs.push(`${lk}:${hashAuthHeader(val)}`);
-    } else if (relevantKeys.includes(lk) || lk.startsWith('x-')) {
+    } else if (DEDUP_RELEVANT_HEADERS.has(lk) || lk.startsWith('x-')) {
       headerPairs.push(`${lk}=${val}`);
     }
   }

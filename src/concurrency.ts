@@ -24,6 +24,7 @@ interface QueueItem {
 export class ConcurrencyLimiter {
   private activeCount = 0;
   private readonly queue: QueueItem[] = [];
+  private head = 0;
 
   /**
    * @param maxConcurrent Maximum number of concurrent tasks allowed to run simultaneously.
@@ -72,7 +73,7 @@ export class ConcurrencyLimiter {
         }
 
         onAbort = () => {
-          const idx = this.queue.indexOf(item);
+          const idx = this.queue.indexOf(item, this.head);
           if (idx !== -1) {
             this.queue.splice(idx, 1);
           }
@@ -91,8 +92,15 @@ export class ConcurrencyLimiter {
    */
   private release(): void {
     this.activeCount--;
-    if (this.queue.length > 0 && this.activeCount < this.maxConcurrent) {
-      const next = this.queue.shift();
+    if (this.head < this.queue.length && this.activeCount < this.maxConcurrent) {
+      const next = this.queue[this.head++];
+      if (this.head === this.queue.length) {
+        this.queue.length = 0;
+        this.head = 0;
+      } else if (this.head > 32 && this.head * 2 >= this.queue.length) {
+        this.queue.splice(0, this.head);
+        this.head = 0;
+      }
       if (next) {
         next.resolve();
       }
@@ -131,16 +139,17 @@ export class ConcurrencyLimiter {
    * Current number of requests queued waiting for an available slot.
    */
   public get pending(): number {
-    return this.queue.length;
+    return this.queue.length - this.head;
   }
 
   /**
    * Clears all queued pending requests and rejects them with the provided error.
    */
   public clear(error = new Error('Concurrency queue was cancelled')): void {
-    while (this.queue.length > 0) {
-      const item = this.queue.shift();
-      item?.reject(error);
+    for (let i = this.head; i < this.queue.length; i++) {
+      this.queue[i]?.reject(error);
     }
+    this.queue.length = 0;
+    this.head = 0;
   }
 }

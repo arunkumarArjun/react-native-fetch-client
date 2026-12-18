@@ -15,14 +15,14 @@
 
 import type { StreamEvent, StreamOptions } from './types.js';
 
-function parseFieldLine(line: string): [field: string, value: string] {
-  const colonIdx = line.indexOf(':');
-  if (colonIdx === -1) {
-    return [line, ''];
+function isBlankLine(line: string): boolean {
+  for (let i = 0; i < line.length; i++) {
+    const ch = line.charCodeAt(i);
+    if (ch !== 32 && ch !== 9 && ch !== 13 && ch !== 10) {
+      return false;
+    }
   }
-  const field = line.substring(0, colonIdx);
-  const value = line.substring(colonIdx + 1);
-  return [field, value.startsWith(' ') ? value.substring(1) : value];
+  return true;
 }
 
 /**
@@ -74,11 +74,11 @@ export async function* parseSseStream(
 
   const processLine = (line: string): StreamEvent | undefined => {
     if (rawLines) {
-      return line.trim().length > 0 ? { data: line } : undefined;
+      return isBlankLine(line) ? undefined : { data: line };
     }
 
     // Blank line indicates the end of an SSE message block -> dispatch
-    if (line.trim() === '') {
+    if (isBlankLine(line)) {
       if (currentData.length > 0 || currentEvent !== undefined || currentId !== undefined) {
         const eventPayload: StreamEvent = {
           data: currentData.join('\n'),
@@ -105,12 +105,17 @@ export async function* parseSseStream(
     }
 
     // Lines starting with colon are comments; ignore per SSE spec
-    if (line.startsWith(':')) {
+    if (line.charCodeAt(0) === 58 /* ':' */) {
       return undefined;
     }
 
-    // Parse field and value
-    const [field, valueStr] = parseFieldLine(line);
+    // Parse field and value without intermediate tuple allocation
+    const colonIdx = line.indexOf(':');
+    const field = colonIdx === -1 ? line : line.substring(0, colonIdx);
+    let valueStr = colonIdx === -1 ? '' : line.substring(colonIdx + 1);
+    if (valueStr.charCodeAt(0) === 32 /* ' ' */) {
+      valueStr = valueStr.substring(1);
+    }
 
     switch (field) {
       case 'event':
@@ -180,25 +185,9 @@ export async function* parseSseStream(
     yield* drainLines(true);
 
     // Flush any remaining buffered message if there's no trailing newline
-    if (buffer.trim().length > 0) {
-      const line = buffer;
-      if (rawLines) {
-        yield { data: line };
-      } else if (!line.startsWith(':')) {
-        const [field, valueStr] = parseFieldLine(line);
-        if (field === 'data') {
-          currentData.push(valueStr);
-        } else if (field === 'event') {
-          currentEvent = valueStr;
-        } else if (field === 'id') {
-          currentId = valueStr;
-        } else if (field === 'retry') {
-          const parsed = parseInt(valueStr, 10);
-          if (!Number.isNaN(parsed)) {
-            currentRetry = parsed;
-          }
-        }
-      }
+    if (buffer.length > 0 && !isBlankLine(buffer)) {
+      const ev = processLine(buffer);
+      if (ev) yield ev;
     }
 
     // Final dispatch if data remained in buffer

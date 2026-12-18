@@ -30,29 +30,31 @@ export function resolveRetryPolicy(
   clientRetry?: Partial<RetryPolicy> | false,
   requestRetry?: Partial<RetryPolicy> | false,
 ): ResolvedRetryPolicy {
-  if (requestRetry === false) {
-    return { ...DEFAULT_RETRY_POLICY, attempts: 0 };
+  if (requestRetry === false || (!clientRetry && !requestRetry)) {
+    return { ...DEFAULT_RETRY_POLICY };
   }
 
-  const base =
-    clientRetry === false
-      ? { ...DEFAULT_RETRY_POLICY, attempts: 0 }
-      : { ...DEFAULT_RETRY_POLICY, ...clientRetry };
-  const merged = { ...base, ...requestRetry };
+  const c = clientRetry === false ? undefined : clientRetry;
+  const r = requestRetry;
 
   const resolved: ResolvedRetryPolicy = {
-    attempts: Math.max(0, merged.attempts ?? 0),
-    backoff: merged.backoff ?? 'exponential',
-    delay: Math.max(0, merged.delay ?? 1000),
-    maxDelay: Math.max(0, merged.maxDelay ?? 30000),
-    jitter: merged.jitter ?? true,
-    retryOn: merged.retryOn ?? [429, 500, 502, 503, 504],
-    safeMethods: merged.safeMethods ?? ['GET', 'HEAD', 'OPTIONS', 'PUT', 'DELETE'],
-    respectRetryAfter: merged.respectRetryAfter ?? true,
+    attempts: Math.max(
+      0,
+      r?.attempts ?? (clientRetry === false ? 0 : c?.attempts) ?? DEFAULT_RETRY_POLICY.attempts,
+    ),
+    backoff: r?.backoff ?? c?.backoff ?? DEFAULT_RETRY_POLICY.backoff,
+    delay: Math.max(0, r?.delay ?? c?.delay ?? DEFAULT_RETRY_POLICY.delay),
+    maxDelay: Math.max(0, r?.maxDelay ?? c?.maxDelay ?? DEFAULT_RETRY_POLICY.maxDelay),
+    jitter: r?.jitter ?? c?.jitter ?? DEFAULT_RETRY_POLICY.jitter,
+    retryOn: r?.retryOn ?? c?.retryOn ?? DEFAULT_RETRY_POLICY.retryOn,
+    safeMethods: r?.safeMethods ?? c?.safeMethods ?? DEFAULT_RETRY_POLICY.safeMethods,
+    respectRetryAfter:
+      r?.respectRetryAfter ?? c?.respectRetryAfter ?? DEFAULT_RETRY_POLICY.respectRetryAfter,
   };
 
-  if (merged.retryCondition !== undefined) {
-    resolved.retryCondition = merged.retryCondition;
+  const retryCondition = r?.retryCondition ?? c?.retryCondition;
+  if (retryCondition !== undefined) {
+    resolved.retryCondition = retryCondition;
   }
 
   return resolved;

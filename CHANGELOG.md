@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.4] - 2026-12-18
+
+### Performance & Memory Optimizations
+
+- **Hot-Path Signal & Interceptor Fast-Paths**: Skipped `AbortController`, abort listener, `abortPromise`, and `Promise.race` allocations in `executeRequestInternal` / `dispatchFetch` when neither `timeout` nor a caller `signal` is provided (`src/executor.ts`), and fast-pathed empty interceptor chains in `createClient` (`src/client.ts`).
+- **Zero-Allocation Helpers**: Added a zero-allocation `hasKeys` guard for `params`/`pathParams` and `for...in` sensitive header redaction (`src/executor.ts`), replaced `Object.entries`/`Object.values` loops in `buildUrl` (`src/url.ts`), `CacheManager.persist()` (`src/cache.ts`), and `defaultExtractItems` (`src/paginate.ts`), and hoisted module-level `Set`s and regexes (`src/dedup.ts`, `src/cache.ts`, `src/paginate.ts`).
+- **Retry & Cache Path Extraction**: Optimized `resolveRetryPolicy` to avoid intermediate spread objects and per-request array allocations (`src/retry.ts`), and added fast string-based `extractPathname` in `CacheManager.set()` (`src/cache.ts`).
+- **O(1) Concurrency Queue & Zero-Tuple SSE Parsing**: Replaced `Array.prototype.shift()` with an O(1) `head` index in `ConcurrencyLimiter` (`src/concurrency.ts`), and eliminated per-line `[field, value]` tuple and `line.trim()` allocations in `parseSseStream` (`src/stream.ts`).
+- **Bundle Compaction**: Deduplicated `runInterceptors` (`src/client.ts`), `toAbortError` (`src/executor.ts`), `DUMMY_HYDRATE_CONFIG` retry defaults (`src/cache.ts`), and object-schema type guards (`src/validator.ts`).
+
+### Supply Chain & CI Security
+
+- **GitHub Actions Hardening**: Added `persist-credentials: false` to `actions/checkout` in `.github/workflows/ci.yml` and `.github/workflows/publish.yml`.
+
 ## [1.0.3] - 2026-11-30
 
 ### Bug Fixes & Hardening
